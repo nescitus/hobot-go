@@ -85,15 +85,9 @@ func searchWithDeadline(p Position, simulations int, seed int64, report, earlySt
 	root.expand(&p, rng)
 	criticality := newRootCriticality(root)
 
-	// Report move with the highest prior (useful for debugging).
+	// Report the strongest initial priors (useful for debugging).
 	if report {
-		ch := root.choose()
-		if ch != nil {
-			fmt.Fprintf(os.Stderr,
-				"info sims 0  1:%s %.1f%% (0) [prior]\n",
-				CoordToString(ch.Move),
-				100*ch.urgency(root.Visits))
-		}
+		reportPriors(root)
 	}
 
 	// With zero simulations, select using the initial priors only.
@@ -245,20 +239,29 @@ func searchWithDeadline(p Position, simulations int, seed int64, report, earlySt
 	return ch.Move, root
 }
 
-// childForMove returns the subtree corresponding to move,
-// or nil if that move was not included in the search tree.
-func (n *Node) childForMove(move int) *Node {
-	if n == nil {
-		return nil
+// reportPriors prints the four moves with the highest initial urgency.
+func reportPriors(root *Node) {
+	moves := append([]*Node(nil), root.Children...)
+
+	sort.SliceStable(moves, func(i, j int) bool {
+		return moves[i].urgency(root.Visits) >
+			moves[j].urgency(root.Visits)
+	})
+
+	if len(moves) > 4 {
+		moves = moves[:4]
 	}
 
-	for _, ch := range n.Children {
-		if ch.Move == move {
-			return ch
-		}
+	fmt.Fprint(os.Stderr, "info sims 0")
+
+	for i, ch := range moves {
+		fmt.Fprintf(os.Stderr, "  %d:%s %.1f%% (0)",
+			i+1,
+			CoordToString(ch.Move),
+			100*ch.urgency(root.Visits))
 	}
 
-	return nil
+	fmt.Fprintln(os.Stderr, " [prior]")
 }
 
 // Sets default random seed (useful for reproducible tests)

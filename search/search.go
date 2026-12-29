@@ -6,7 +6,6 @@ import (
 	. "hobot-go/params"
 	"math/rand"
 	"os"
-	"sort"
 	"time"
 )
 
@@ -14,34 +13,6 @@ import (
 type amafMove struct {
 	Point int
 	Side  uint8
-}
-
-// reportSearch prints the most visited root moves. WinRate is the empirical
-// win fraction for the player who makes each move, not RAVE urgency.
-// Write to stderr: stdout is reserved for GTP responses.
-func reportSearch(root *Node, simulations int) {
-	moves := append([]*Node(nil), root.Children...)
-
-	sort.Slice(moves, func(i, j int) bool {
-		if moves[i].Visits != moves[j].Visits {
-			return moves[i].Visits > moves[j].Visits
-		}
-		return moves[i].urgency(root.Visits) >
-			moves[j].urgency(root.Visits)
-	})
-
-	if len(moves) > 4 {
-		moves = moves[:4]
-	}
-
-	fmt.Fprintf(os.Stderr, "info sims %d", simulations)
-
-	for i, ch := range moves {
-		fmt.Fprintf(os.Stderr, "  %d:%s %.1f%% (%d)",
-			i+1, CoordToString(ch.Move), 100*ch.WinRate(), ch.Visits)
-	}
-
-	fmt.Fprintln(os.Stderr)
 }
 
 // Search runs Monte Carlo Tree Search with unweighted RAVE/AMAF.
@@ -221,12 +192,21 @@ func searchWithDeadline(p Position, simulations int, seed int64, report, earlySt
 			break
 		}
 	}
-	if timed && report {
-		fmt.Fprintf(os.Stderr, "info time stop %d simulations\n", root.Visits)
+
+	// Reporting.
+	if report {
+		if timed {
+			fmt.Fprintf(os.Stderr, "info time stop %d simulations\n", root.Visits)
+			if root.Visits > 0 {
+				reportSearch(root, root.Visits)
+			}
+		}
+
 		if root.Visits > 0 {
-			reportSearch(root, root.Visits)
+			reportPV(root)
 		}
 	}
+
 	// Root expansion may have consumed the entire time budget.
 	if root.Visits == 0 {
 		return root.choose().Move, root
@@ -237,31 +217,6 @@ func searchWithDeadline(p Position, simulations int, seed int64, report, earlySt
 		return Pass, root
 	}
 	return ch.Move, root
-}
-
-// reportPriors prints the four moves with the highest initial urgency.
-func reportPriors(root *Node) {
-	moves := append([]*Node(nil), root.Children...)
-
-	sort.SliceStable(moves, func(i, j int) bool {
-		return moves[i].urgency(root.Visits) >
-			moves[j].urgency(root.Visits)
-	})
-
-	if len(moves) > 4 {
-		moves = moves[:4]
-	}
-
-	fmt.Fprint(os.Stderr, "info sims 0")
-
-	for i, ch := range moves {
-		fmt.Fprintf(os.Stderr, "  %d:%s %.1f%% (0)",
-			i+1,
-			CoordToString(ch.Move),
-			100*ch.urgency(root.Visits))
-	}
-
-	fmt.Fprintln(os.Stderr, " [prior]")
 }
 
 // Sets default random seed (useful for reproducible tests)

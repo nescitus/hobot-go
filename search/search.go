@@ -45,7 +45,7 @@ func searchWithDeadline(p Position, simulations int, seed int64, report, earlySt
 	}
 	root := newNode(Pass)
 
-	// stats tied to root
+	// Stats tied to root.
 	statistics := &SearchStats{}
 	root.Stats = statistics
 
@@ -221,4 +221,3 @@ func searchWithDeadline(p Position, simulations int, seed int64, report, earlySt
 
 // Sets default random seed (useful for reproducible tests)
 func DefaultSeed() int64 { return time.Now().UnixNano() }
-

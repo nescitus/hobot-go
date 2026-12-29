@@ -4,13 +4,14 @@ import (
 	"fmt"
 	. "hobot-go/board"
 	"math"
+	"os"
 	"strings"
 )
 
 // Experimental root-only ownership criticality.
 // Set CriticalityWeight to zero to disable the experiment completely.
 const (
-	CriticalityWeight                  = 2.0 //0.4
+	CriticalityWeight                  = 2.0
 	CriticalityMinSamples              = 500
 	CriticalityUpdateInterval          = 500
 	CriticalityUseOwnershipUncertainty = true
@@ -124,23 +125,46 @@ func (c *rootCriticality) update(root *Node) {
 	c.nextSample = s.OwnershipSamples + CriticalityUpdateInterval
 }
 
-// CriticalityGFX displays raw criticality, independently
-// of experimental ownership weighting.
+// CriticalityGFX displays criticality*ownership, as it is used
+// by the engine, scaled proportionally to the highest value.
 func (s *SearchStats) CriticalityGFX(p *Position) string {
 	if s == nil || s.OwnershipSamples == 0 {
 		return "TEXT No criticality samples available"
 	}
+
+	var values [BoardSize]float64
+	maxValue := 0.0
+
+	p.Points(func(pt int) {
+		v := math.Max(0, s.EffectiveCriticality(pt))
+		values[pt] = v
+
+		if v > maxValue {
+			maxValue = v
+		}
+	})
+
+	scale := 1.0
+
+	if maxValue > 0 {
+		scale = 1.0 / maxValue
+	}
+
+	fmt.Fprintf(os.Stderr,
+		"info criticality max %.4f display scale %.2f\n",
+		maxValue, scale)
 
 	var out strings.Builder
 	out.WriteString("INFLUENCE")
 
 	p.Points(func(pt int) {
 		fmt.Fprintf(&out, " %s %.3f",
-			CoordToString(pt), s.Criticality(pt))
+			CoordToString(pt), values[pt]*scale)
 	})
 
-	fmt.Fprintf(&out, "\nTEXT Criticality: %d samples",
-		s.OwnershipSamples)
+	fmt.Fprintf(&out,
+		"\nTEXT Effective criticality: %d samples, max %.4f, scale x%.2f",
+		s.OwnershipSamples, maxValue, scale)
 
 	return out.String()
 }

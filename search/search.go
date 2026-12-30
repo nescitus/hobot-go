@@ -15,6 +15,21 @@ type amafMove struct {
 	Side  uint8
 }
 
+// ProgressReporter receives the current root and the original search position.
+// It runs synchronously at report intervals, after simulation backup.
+// The callback must treat both arguments as read-only.
+type ProgressReporter func(root *Node, p *Position)
+
+// SearchWithProgress performs a normal fixed-simulation search with optional live reporting.
+func SearchWithProgress(p Position, simulations int, seed int64, progress ProgressReporter) (int, *Node) {
+	return searchWithDeadline(p, simulations, seed, true, UseEarlySearchStop, time.Time{}, progress)
+}
+
+// SearchTimedWithProgress performs a timed search with optional live reporting.
+func SearchTimedWithProgress(p Position, deadline time.Time, seed int64, progress ProgressReporter) (int, *Node) {
+	return searchWithDeadline(p, 0, seed, true, false, deadline, progress)
+}
+
 // Search runs Monte Carlo Tree Search with unweighted RAVE/AMAF.
 // Each point contributes at most once per node, using the color of its
 // first occurrence after that node. Passes do not receive AMAF credit.
@@ -30,22 +45,22 @@ func SearchMute(p Position, simulations int, seed int64, report bool) (int, *Nod
 // searchRun runs a search limited by the number of simulations, stopping when
 // the second move cannot overtake the first.
 func searchRun(p Position, simulations int, seed int64, report, earlyStop bool) (int, *Node) {
-	return searchWithDeadline(p, simulations, seed, report, earlyStop, time.Time{})
+	return searchWithDeadline(p, simulations, seed, report, earlyStop, time.Time{}, nil)
 }
 
 // SearchTimed searches until the deadline, without a simulation limit or early stopping.
 func SearchTimed(p Position, deadline time.Time, seed int64) (int, *Node) {
-	return searchWithDeadline(p, 0, seed, true, false, deadline)
+	return searchWithDeadline(p, 0, seed, true, false, deadline, nil)
 }
 
-func searchWithDeadline(p Position, simulations int, seed int64, report, earlyStop bool, deadline time.Time) (int, *Node) {
+func searchWithDeadline(p Position, simulations int, seed int64, report, earlyStop bool, deadline time.Time, progress ProgressReporter) (int, *Node) {
 	timed := !deadline.IsZero()
 	if timed {
 		earlyStop = false
 	}
 	root := newNode(Pass)
 
-	// Stats tied to root.
+	// stats tied to root
 	statistics := &SearchStats{}
 	root.Stats = statistics
 
@@ -182,6 +197,9 @@ func searchWithDeadline(p Position, simulations int, seed int64, report, earlySt
 		criticality.update(root)
 		if report && (i+1)%SearchReport == 0 {
 			reportSearch(root, i+1)
+			if progress != nil {
+				progress(root, &p)
+			}
 		}
 		completed := i + 1
 		if earlyStop && completed >= simulations/2 && completed%EarlySearchInterval == 0 && completed < simulations && root.visitLeadDecisive(simulations-completed) {
@@ -192,8 +210,11 @@ func searchWithDeadline(p Position, simulations int, seed int64, report, earlySt
 			break
 		}
 	}
+	// Publish the final map if the search ended between report intervals.
+	if report && progress != nil && root.Visits > 0 && root.Visits%SearchReport != 0 {
+		progress(root, &p)
+	}
 
-	// Reporting.
 	if report {
 		if timed {
 			fmt.Fprintf(os.Stderr, "info time stop %d simulations\n", root.Visits)
@@ -201,12 +222,10 @@ func searchWithDeadline(p Position, simulations int, seed int64, report, earlySt
 				reportSearch(root, root.Visits)
 			}
 		}
-
 		if root.Visits > 0 {
 			reportPV(root)
 		}
 	}
-
 	// Root expansion may have consumed the entire time budget.
 	if root.Visits == 0 {
 		return root.choose().Move, root
@@ -221,3 +240,4 @@ func searchWithDeadline(p Position, simulations int, seed int64, report, earlySt
 
 // Sets default random seed (useful for reproducible tests)
 func DefaultSeed() int64 { return time.Now().UnixNano() }
+

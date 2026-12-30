@@ -1,8 +1,11 @@
 package search
 
 import (
+	"fmt"
+	. "hobot-go/board"
 	. "hobot-go/params"
 	"math"
+	"strings"
 )
 
 type Node struct {
@@ -128,4 +131,51 @@ func (n *Node) visitLeadDecisive(remaining int) bool {
 		}
 	}
 	return best >= 0 && (second < 0 || best-second > remaining)
+}
+
+// VisitsGFX displays root move visits using square-root
+// scaling relative to the most visited board move.
+func (n *Node) VisitsGFX(p *Position) string {
+	if n == nil || n.Visits == 0 {
+		return "TEXT No search visits available"
+	}
+
+	var values [BoardSize]int
+	maxVisits := 0
+	passVisits := 0
+
+	for _, ch := range n.Children {
+		if ch.Move == Pass {
+			passVisits = ch.Visits
+			continue
+		}
+
+		values[ch.Move] = ch.Visits
+
+		if ch.Visits > maxVisits {
+			maxVisits = ch.Visits
+		}
+	}
+
+	scale := 1.0
+
+	if maxVisits > 0 {
+		scale = 1.0 / float64(maxVisits)
+	}
+
+	var out strings.Builder
+	out.WriteString("INFLUENCE")
+
+	p.Points(func(pt int) {
+		value := math.Sqrt(float64(values[pt]) * scale)
+
+		fmt.Fprintf(&out, " %s %.3f",
+			CoordToString(pt), value)
+	})
+
+	fmt.Fprintf(&out,
+		"\nTEXT Root visits: %d simulations, max %d, pass %d (sqrt scaling)",
+		n.Visits, maxVisits, passVisits)
+
+	return out.String()
 }

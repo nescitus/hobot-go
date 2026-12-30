@@ -26,6 +26,7 @@ type Engine struct {
 	LastSearchPos Position
 	LastMove      int
 	HasLastSearch bool
+	LiveGFX       GFXType // zero value: disabled
 }
 
 func NewEngine() *Engine {
@@ -163,12 +164,13 @@ func (e *Engine) command(cmd string, args []string) (string, bool, error) {
 			fmt.Fprintf(os.Stderr, "info book move %s\n", CoordToString(bookMove))
 			return CoordToString(bookMove), false, nil
 		}
+		progress := e.liveGFXReporter()
 		if e.Clock.Mode != TimeNone {
 			budget := e.Clock.budget(color, e.Pos.Size, e.Pos.Moves)
 			fmt.Fprintf(os.Stderr, "info time budget %.3f s\n", budget.Seconds())
-			pt, root = search.SearchTimed(e.Pos, started.Add(budget), search.DefaultSeed())
+			pt, root = search.SearchTimedWithProgress(e.Pos, started.Add(budget), search.DefaultSeed(), progress)
 		} else {
-			pt, root = search.Search(e.Pos, e.Sims, search.DefaultSeed())
+			pt, root = search.SearchWithProgress(e.Pos, e.Sims, search.DefaultSeed(), progress)
 		}
 
 		if root.ShouldResign(pt) {
@@ -208,33 +210,17 @@ func (e *Engine) command(cmd string, args []string) (string, bool, error) {
 			e.Pos.Size, e.Pos.Size, e.Pos.Moves+1, seed, root.Visits,
 			elapsed.Seconds(), float64(root.Visits)/elapsed.Seconds(), CoordToString(pt)) + "\n" + root.Stats.Summary(), false, nil
 
+	case "set_live_gfx":
+		return e.setLiveGFX(args)
+
+	case "diagnose_visits":
+		return e.diagnoseGFX(GFXVisits)
+
 	case "diagnose_territory":
-		if e.LastRoot == nil {
-			return "", false, fmt.Errorf("no search results available")
-		}
-
-		gfx := e.LastRoot.Stats.TerritoryGFX(&e.LastSearchPos)
-
-		fmt.Fprintln(os.Stderr, "gogui-gfx:")
-		fmt.Fprintln(os.Stderr, "CLEAR")
-		fmt.Fprintln(os.Stderr, gfx)
-		fmt.Fprintln(os.Stderr)
-
-		return "", false, nil
+		return e.diagnoseGFX(GFXTerritory)
 
 	case "diagnose_criticality":
-		if e.LastRoot == nil {
-			return "", false, fmt.Errorf("no search results available")
-		}
-
-		gfx := e.LastRoot.Stats.CriticalityGFX(&e.LastSearchPos)
-
-		fmt.Fprintln(os.Stderr, "gogui-gfx:")
-		fmt.Fprintln(os.Stderr, "CLEAR")
-		fmt.Fprintln(os.Stderr, gfx)
-		fmt.Fprintln(os.Stderr)
-
-		return "", false, nil
+		return e.diagnoseGFX(GFXCriticality)
 
 	case "diagnose_ownership":
 		if e.LastRoot == nil {
@@ -274,7 +260,7 @@ func (e *Engine) command(cmd string, args []string) (string, bool, error) {
 			return "", false, fmt.Errorf("invalid pattern coordinate %q", args[0])
 		}
 		return "\n" + DiagnosePattern(HobotPatterns, &e.Pos, pt), false, nil
-	case "diagnose_visits":
+	case "diagnose_root":
 		if e.LastRoot == nil {
 			return "", false, fmt.Errorf("no search results available")
 		}
@@ -298,8 +284,15 @@ func (e *Engine) command(cmd string, args []string) (string, bool, error) {
 	}
 }
 
+func printGfx(gfx string) {
+	fmt.Fprintln(os.Stderr, "gogui-gfx:")
+	fmt.Fprintln(os.Stderr, "CLEAR")
+	fmt.Fprintln(os.Stderr, gfx)
+	fmt.Fprintln(os.Stderr)
+}
+
 var commands = []string{"protocol_version", "name", "version", "list_commands", "known_command", "quit", "boardsize", "clear_board", "komi", "final_score", "play", "genmove", "showboard",
-	"diagnose_visits", "diagnose_territory", "diagnose_criticality", "pattern", "draw_pattern", "speed_test", "diagnose_ownership", "diagnose_stats", "set_sims", "time_settings", "time_left", "kgs-time_settings", }
+	"set_live_gfx", "diagnose_root", "diagnose_visits", "diagnose_territory", "diagnose_criticality", "pattern", "draw_pattern", "speed_test", "diagnose_ownership", "diagnose_stats", "set_sims", "time_settings", "time_left", "kgs-time_settings"}
 
 func parseColor(s string) uint8 {
 	switch strings.ToLower(s) {

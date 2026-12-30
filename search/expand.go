@@ -7,10 +7,8 @@ import (
 	"math/rand"
 )
 
-// expand adds every legal non-eye move, then applies Hobot-C's tactical
-// priors: FixAtari suggestions across all groups, and a post-move test
-// for threatened groups. Pattern and simple atari priors are retained.
-
+// expand adds every legal non-eye move, then applies
+// positional, pattern and tactical priors.
 func (n *Node) expand(p *Position, rng *rand.Rand) {
 	if n.Children != nil {
 		return
@@ -38,22 +36,23 @@ func (n *Node) expand(p *Position, rng *rand.Rand) {
 
 		// Empty area and line height prior.
 		heightVisits, heightWins := p.EmptyAreaHeightPrior(pt)
-		ch.PriorVisits += heightVisits
-		ch.PriorWins += heightWins
+		ch.addPrior(heightVisits, heightWins)
 
-		// Look up the pattern score and flags before awarding the CFG prior.
+		// Look up the pattern score and flags before awarding
+		// the CFG prior.
 		var flags PatternFlag
 		if HobotPatterns != nil {
 			patternScores[pt], flags = HobotPatterns.Extract(p, pt)
 		}
 
 		// Common fate graph prior.
-		// A no-cfg pattern suppresses only this prior, not geometric locality.
+		// A no-cfg pattern suppresses only this prior,
+		// not geometric locality.
 		if flags&PatternNoCFG == 0 && hasLocal {
 			ch.addWin(CFGPrior(cfg[pt]))
 		}
 
-		// Large pattern score. 
+		// Large pattern score.
 		// Only positive scores can trigger urgent-pattern suppression.
 		if HobotPatterns != nil {
 			prob := patternScores[pt]
@@ -111,12 +110,15 @@ func (n *Node) expand(p *Position, rng *rand.Rand) {
 	// Prepare connect-and-die threats.
 	threats := p.ConnectAndDieThreats()
 
-	// Tactical second pass: reuse one scratch position for all candidates.
-	// Keep full Play updates so all detectors and diagnostics can use it.
+	// Tactical second pass: reuse one scratch position
+	// for all candidates.
 	var work Position
+
 	for _, ch := range n.Children {
 		pt := ch.Move
+
 		work.CopyTacticalFrom(p)
+
 		if !work.Play(pt) {
 			panic("expanded illegal move")
 		}
@@ -142,38 +144,40 @@ func (n *Node) expand(p *Position, rng *rand.Rand) {
 			largeMalus = -patternWeight
 		}
 
-		ch.PriorVisits += largeBonus + largeMalus
-		ch.PriorWins += largeBonus
+		ch.addPrior(largeBonus+largeMalus, largeBonus)
 
 		// Self-atari overrides ordinary positional priors.
 		// Distinguish recognized sacrifices, ambiguous self-ataris,
 		// and clearly unjustified single-stone self-ataris.
 		if selfAtari {
-			ch.resetPrior(PriorEven+largeBonus+largeMalus,
-				PriorEven/2+largeBonus)
+			ch.resetPrior(
+				PriorEven+largeBonus+largeMalus,
+				PriorEven/2+largeBonus,
+			)
 
-			// Recognized sacrificial attack.
 			if p.KillingSacrificeAfter(&work, pt) {
+				// Recognized sacrificial attack.
 				ch.addWin(PriorKillingSacrifice)
 
-			// Snapback.
 			} else if work.IsSnapback(pt) {
+				// Snapback.
 				ch.addWin(PriorSnapback)
-			
-			// The bad "sacrifice" helps the opponent establish life.
+
 			} else if p.SelfAtariMakesEnemyAlive(&work, pt) {
+				// The bad sacrifice helps the opponent establish life.
 				ch.resetPrior(PriorEven+largeMalus, PriorEven/2)
 				ch.addLoss(PriorSelfAtariMakesAlive)
 
-			// Clearly unjustified single-stone self-atari.
-			// Discard positive large-pattern weights as well.
-			} else if work.BSize[b] == 1 && p.BadSingleStoneSelfAtari(&work, pt) {
+			} else if work.BSize[b] == 1 &&
+				p.BadSingleStoneSelfAtari(&work, pt) {
 
+				// Clearly unjustified single-stone self-atari.
+				// Discard positive large-pattern weights as well.
 				ch.resetPrior(PriorEven+largeMalus, PriorEven/2)
 				ch.addLoss(PriorBadSingleSelfAtari)
 
-			// Ordinary or ambiguous self-atari.
 			} else {
+				// Ordinary or ambiguous self-atari.
 				ch.addLoss(PriorSelfAtari)
 			}
 
@@ -183,7 +187,10 @@ func (n *Node) expand(p *Position, rng *rand.Rand) {
 		// A move allowing an opposing snapback receives
 		// the same hierarchical penalty as self-atari.
 		if work.LeavesInSnapback(pt) {
-			ch.resetPrior(PriorEven+largeBonus+largeMalus, PriorEven/2+largeBonus)
+			ch.resetPrior(
+				PriorEven+largeBonus+largeMalus,
+				PriorEven/2+largeBonus,
+			)
 			ch.addLoss(PriorSelfAtari)
 			continue
 		}
@@ -193,25 +200,29 @@ func (n *Node) expand(p *Position, rng *rand.Rand) {
 		vulnerable := len(result.Moves) > 0
 
 		// Losing ladders receive the same hierarchical treatment as
-		// self-atari. Discard all ordinary priors, preserving the
-		// signed large-pattern prior and applying the ladder penalty.
+		// self-atari. Discard ordinary priors, preserving the
+		// signed large-pattern prior.
 		if vulnerable &&
 			!result.InAtari && b != 0 && work.NLibs[b] == 2 {
 
-			ch.PriorVisits = PriorEven + largeBonus + largeMalus + PriorLadder
-			ch.PriorWins = PriorEven/2 + largeBonus
+			ch.resetPrior(
+				PriorEven+largeBonus+largeMalus+PriorLadder,
+				PriorEven/2+largeBonus,
+			)
 			continue
 		}
 
 		// Penalize single-stone cuts that cannot withstand an atari.
 		if b != 0 &&
-		work.BSize[b] == 1 &&
-		work.NLibs[b] == 2 &&
-		work.VulnerableSingleStone(pt) {
+			work.BSize[b] == 1 &&
+			work.NLibs[b] == 2 &&
+			work.VulnerableSingleStone(pt) {
+
 			ch.addLoss(PriorVulnerableSingleStone)
 		}
 
-		// Separate actual captures from non-capturing tactical proposals.
+		// Separate actual captures from non-capturing
+		// tactical proposals.
 		captured := work.Captures[p.ToPlay&1] - p.Captures[p.ToPlay&1]
 		bonus := tacticalBonus[pt]
 
@@ -228,6 +239,7 @@ func (n *Node) expand(p *Position, rng *rand.Rand) {
 			if saved > MaxRescuedStones {
 				saved = MaxRescuedStones
 			}
+
 			bonus += PriorRescuedStone * float64(saved)
 		}
 
@@ -235,11 +247,13 @@ func (n *Node) expand(p *Position, rng *rand.Rand) {
 
 		// Count distinct new ataris in the resulting position.
 		count := p.CountNewAtaris(&work, pt)
-		
+
 		if count > 0 {
-			// Check whether a newly attacked enemy block
-			// cannot escape because connecting leaves it in atari.
 			connectAndDie := false
+			unescapableAtari := false
+
+			// Avoid reading the same enemy block more than once.
+			var examined [MaxBlocks]bool
 
 			for _, d := range Offsets {
 				nb := pt + d
@@ -262,18 +276,43 @@ func (n *Node) expand(p *Position, rng *rand.Rand) {
 					continue
 				}
 
-				// TODO: ConnectAndAtari
+				if examined[newBlock] {
+					continue
+				}
+				examined[newBlock] = true
+
+				// Connect-and-die takes precedence because
+				// following the apparent defense may lose
+				// additional stones.
 				if work.ConnectAndDie(nb) {
 					connectAndDie = true
 					break
 				}
+
+				// An extension that does not escape atari,
+				// with no local countercapture available.
+				//
+				// Continue scanning other blocks because
+				// one might suffer from connect-and-die.
+				if !unescapableAtari &&
+					work.UnescapableAtari(nb) {
+
+					unescapableAtari = true
+				}
 			}
 
+			// Award only the strongest atari-related prior.
 			if connectAndDie {
-			// Stronger than an ordinary atari.
-			ch.addWin(PriorConnectAndDie)
-			} else if count == 1 && p.FailedLadderAttack(&work, pt) {
+				ch.addWin(PriorConnectAndDie)
+
+			} else if unescapableAtari {
+				ch.addWin(PriorUnescapableAtari)
+
+			} else if count == 1 &&
+				p.FailedLadderAttack(&work, pt) {
+
 				ch.addLoss(PriorFailedLadderAttack)
+
 			} else {
 				bonus := PriorAtari
 
@@ -281,13 +320,12 @@ func (n *Node) expand(p *Position, rng *rand.Rand) {
 				if count > 1 {
 					bonus = PriorDoubleAtari
 
-					// Atari + move reducing opponent to two liberties.
+				// Atari + move reducing opponent to two liberties.
 				} else if p.CreatesCompoundThreat(&work, pt) {
 					bonus = PriorDoubleAtari * 0.5
 				}
 
-				ch.PriorVisits += bonus
-				ch.PriorWins += bonus * 0.7
+				ch.addPrior(bonus, bonus*0.7)
 			}
 		}
 
@@ -297,8 +335,10 @@ func (n *Node) expand(p *Position, rng *rand.Rand) {
 		// These bonuses are mutually exclusive.
 		if caught := p.CreatedNet(&work, pt); caught > 0 {
 			ch.addWin(PriorNet)
+
 		} else if caught := p.CreatedLooseNet(&work, pt); caught > 0 {
 			ch.addWin(PriorLooseNet)
+
 		} else if p.CreatesEdgeTwoLibThreat(&work, pt) {
 			ch.addWin(PriorEdgeThreat)
 		}
@@ -306,7 +346,7 @@ func (n *Node) expand(p *Position, rng *rand.Rand) {
 		// Tactical penalty for other vulnerable blocks.
 		// Reuse the result of the earlier tactical reading.
 		if vulnerable {
-			ch.PriorVisits += PriorSelfAtari
+			ch.addLoss(PriorSelfAtari)
 		}
 
 		// Tactical bonus for connecting a low-liberties block
@@ -326,13 +366,14 @@ func (n *Node) expand(p *Position, rng *rand.Rand) {
 			}
 		}
 
-		// Reward connecting weak block to a stronger one
+		// Reward connecting a weak block to a stronger one.
 		connectionBonus := PriorStabilizedStone * float64(saved)
 		ch.addWin(connectionBonus)
 	}
 
 	// Keep pass available.
 	n.Children = append(n.Children, newNode(Pass))
+
 	rng.Shuffle(len(n.Children), func(i, j int) {
 		n.Children[i], n.Children[j] = n.Children[j], n.Children[i]
 	})

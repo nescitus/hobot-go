@@ -244,3 +244,52 @@ func (p *Position) DefensiveConnection(
 
 	return rescued
 }
+
+// UnescapableAtari detects a block in atari that has
+// no legal adjacent countercapture and whose direct
+// extension leaves it immediately capturable.
+//
+// The defender must be the side to move.
+func (p *Position) UnescapableAtari(pt int) bool {
+	if !p.Valid(pt) || p.Color[pt] != p.ToPlay {
+		return false
+	}
+
+	b := p.Block[pt]
+	if b == 0 || p.NLibs[b] != 1 {
+		return false
+	}
+
+	lib := p.FirstLiberty(b)
+	if lib == Pass {
+		return false
+	}
+
+	// Conservatively exclude possible countercaptures.
+	for _, enemy := range p.neighborAtariBlocks(b) {
+		capture := p.FirstLiberty(enemy)
+
+		if capture != Pass && p.IsLegal(capture) {
+			return false
+		}
+	}
+
+	var work Position
+	work.CopyTacticalFrom(p)
+
+	if !work.PlayFast(lib) {
+		return false
+	}
+
+	newBlock := work.Block[lib]
+
+	if newBlock == 0 || work.NLibs[newBlock] != 1 {
+		return false
+	}
+
+	// Verify that the attacker can legally capture,
+	// taking ko restrictions into account.
+	capture := work.FirstLiberty(newBlock)
+
+	return capture != Pass && work.IsLegal(capture)
+}

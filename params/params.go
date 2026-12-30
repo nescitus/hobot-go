@@ -19,6 +19,7 @@ var (
 	PriorCaptureMany = 30.0
 	PriorSnapback    = 30.0
 	PriorConnectAndDie = 80.0
+	PriorUnescapableAtari = 40.0
 	PriorDefensiveConnection = 100.0
 	PriorVulnerableSingleStone = 10.0
 	PriorSelfAtari   = 10.0

@@ -13,6 +13,8 @@ import (
 	"strings"
 )
 
+var MaxPatternPoints = 141
+
 // Large-pattern matching uses Michi-style hashed gridcular neighborhoods.
 // Prefix hashes avoid per-length string allocation during tree expansion.
 // Symmetries and the longest-match rule are unchanged.
@@ -307,35 +309,48 @@ func LoadLargePatterns(probPath, spatPath string) (*LargePatterns, error) {
 		return nil, err
 	}
 	defer pf.Close()
+
 	probs := make(map[int]float64)
 	flagsByID := make(map[int]PatternFlag)
+
 	// Duplicate probability IDs retain last-entry-wins semantics.
 	scan := bufio.NewScanner(pf)
+
 	for scan.Scan() {
 		line := strings.TrimSpace(scan.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
+
 		f := strings.Fields(line)
 		if len(f) < 4 {
-			return nil, fmt.Errorf("%s: malformed probability line %q", probPath, line)
+			return nil, fmt.Errorf(
+				"%s: malformed probability line %q", probPath, line)
 		}
+
 		prob, e := strconv.ParseFloat(f[0], 64)
 		if e != nil {
 			return nil, e
 		}
+
 		idtext := spatialID.FindStringSubmatch(line)
 		if len(idtext) != 2 {
-			return nil, fmt.Errorf("%s: missing spatial ID in %q", probPath, line)
+			return nil, fmt.Errorf(
+				"%s: missing spatial ID in %q", probPath, line)
 		}
+
 		id, e := strconv.Atoi(idtext[1])
 		if e != nil {
 			return nil, e
 		}
-		if math.IsNaN(prob) || math.IsInf(prob, 0) || prob < -1 || prob > 1 {
-			return nil, fmt.Errorf("invalid pattern score for pattern %d (expected -1..1)", id)
+
+		if math.IsNaN(prob) || math.IsInf(prob, 0) ||
+			prob < -1 || prob > 1 {
+			return nil, fmt.Errorf(
+				"invalid pattern score for pattern %d (expected -1..1)", id)
 		}
-		probs[id] = prob // Preserve the existing last-entry-wins behavior.
+
+		probs[id] = prob
 
 		// Last entry wins for directives as well as probabilities.
 		if flags := parsePatternFlags(f[1:]); flags != PatternNone {
@@ -344,82 +359,125 @@ func LoadLargePatterns(probPath, spatPath string) (*LargePatterns, error) {
 			delete(flagsByID, id)
 		}
 	}
+
 	if err := scan.Err(); err != nil {
 		return nil, err
 	}
+
 	sf, err := os.Open(spatPath)
 	if err != nil {
 		return nil, err
 	}
 	defer sf.Close()
+
 	result := &LargePatterns{
 		Entries: make(map[uint64]float64),
 		ids:     make(map[uint64]int),
-		flags:   flagsByID,
+		flags:   make(map[int]PatternFlag),
 	}
+
 	// Temporary tables are needed only for load-time score correction.
 	base := make(map[int]float64)
 	byID := make(map[int][]uint64)
 	permutations := spatialPermutations()
 	var candidates []patternPrefix
+
 	scan = bufio.NewScanner(sf)
+
 	for scan.Scan() {
 		line := strings.TrimSpace(scan.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
+
 		f := strings.Fields(line)
 		if len(f) < 3 {
-			return nil, fmt.Errorf("%s: malformed spatial line %q", spatPath, line)
+			return nil, fmt.Errorf(
+				"%s: malformed spatial line %q", spatPath, line)
 		}
+
 		id, e := strconv.Atoi(f[0])
 		if e != nil {
 			return nil, e
 		}
+
 		pattern := f[2]
+
 		if len(pattern) > len(gridcular) {
 			return nil, fmt.Errorf("pattern %d is too long", id)
 		}
+
 		validSize := false
+
 		for _, sz := range gridcularSizes[1:] {
 			if sz == len(pattern) {
 				validSize = true
 				break
 			}
 		}
+
 		if !validSize {
-			return nil, fmt.Errorf("pattern %d length %d is not a gridcular size", id, len(pattern))
+			return nil, fmt.Errorf(
+				"pattern %d length %d is not a gridcular size",
+				id, len(pattern))
 		}
+
 		for _, c := range pattern {
-			if c != 'X' && c != 'O' && c != '.' && c != '#' && c != 'x' && c != ' ' {
-				return nil, fmt.Errorf("pattern %d invalid symbol %q", id, c)
+			if c != 'X' && c != 'O' && c != '.' &&
+				c != '#' && c != 'x' && c != ' ' {
+				return nil, fmt.Errorf(
+					"pattern %d invalid symbol %q", id, c)
 			}
 		}
+
+		// Experimental restriction on loaded pattern sizes.
+		// Zero means that all pattern sizes are permitted.
+		if MaxPatternPoints > 0 && len(pattern) > MaxPatternPoints {
+			continue
+		}
+
 		prob, ok := probs[id]
 		if !ok {
 			prob = 0
-			//return nil, fmt.Errorf("pattern %d missing probability", id)
 		}
-		// Remember the canonical prefixes for a second, size-ordered pass.
-		// We cannot repair scores in this pass: a shorter pattern may occur
-		// later in the source file.
+
+		// Retain directives only for loaded patterns.
+		if flags := flagsByID[id]; flags != PatternNone {
+			result.flags[id] = flags
+		}
+
+		// Remember canonical prefixes for the second,
+		// size-ordered score correction pass.
 		prefix := spatialHashOffset
 		hashes := make([]uint64, 0, len(gridcularSizes)-1)
 		next := 1
+
 		for j := 0; j < len(pattern); j++ {
 			prefix = spatialHashByte(prefix, pattern[j])
-			if next < len(gridcularSizes) && j+1 == gridcularSizes[next] {
+
+			if next < len(gridcularSizes) &&
+				j+1 == gridcularSizes[next] {
 				hashes = append(hashes, prefix)
 				next++
 			}
 		}
-		candidates = append(candidates, patternPrefix{id: id, size: len(pattern), hash: prefix, prefixes: hashes})
 
+		candidates = append(candidates, patternPrefix{
+			id:       id,
+			size:     len(pattern),
+			hash:     prefix,
+			prefixes: hashes,
+		})
+
+		// Generate all eight symmetries.
 		for t := 0; t < 8; t++ {
 			hash := spatialHashOffset
+
 			for i := 0; i < len(pattern); i++ {
-				hash = spatialHashByte(hash, pattern[permutations[t][i]])
+				hash = spatialHashByte(
+					hash, pattern[permutations[t][i]])
 			}
+
 			if _, exists := result.Entries[hash]; !exists {
 				result.Entries[hash] = prob
 				result.ids[hash] = id
@@ -427,20 +485,24 @@ func LoadLargePatterns(probPath, spatPath string) (*LargePatterns, error) {
 				byID[id] = append(byID[id], hash)
 			}
 		}
+
 		for i, size := range gridcularSizes {
 			if size == len(pattern) {
 				result.lengths[i] = true
 				break
 			}
 		}
+
 		result.Count++
 	}
+
 	if err := scan.Err(); err != nil {
 		return nil, err
 	}
 
-	// Fix abrupt probability drops in memory after all IDs are loaded.
+	// Fix abrupt probability drops after all retained IDs are loaded.
 	result.correctAbruptDrops(candidates, base, byID)
+
 	return result, nil
 }
 
@@ -616,6 +678,11 @@ func (db *LargePatterns) Extract(p *Position, pt int) (float64, PatternFlag) {
 	misses := 0
 
 	for i, index := range points {
+		// Experimental restriction on spatial pattern size.
+		if MaxPatternPoints > 0 && i >= MaxPatternPoints {
+			break
+		}
+
 		var symbol byte
 		switch p.Color[index] {
 		case Empty:

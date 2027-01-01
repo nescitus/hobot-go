@@ -11,6 +11,7 @@ import (
 type Node struct {
 	Move                   int
 	Visits                 int
+	InFlight               int // pending rollouts; coordinator only
 	Wins                   float64
 	PriorVisits, PriorWins float64
 	AmafVisits             float64
@@ -24,7 +25,8 @@ func newNode(m int) *Node {
 }
 
 func (n *Node) urgency(parentVisits int) float64 {
-	v := float64(n.Visits) + n.PriorVisits
+	effectiveVisits := n.Visits + VirtualLossVisits*n.InFlight
+	v := float64(effectiveVisits) + n.PriorVisits
 	q := (n.Wins + n.PriorWins) / v
 
 	// AMAF heuristic with reduced influence.
@@ -41,7 +43,7 @@ func (n *Node) urgency(parentVisits int) float64 {
 
 	exploration := ExplorationConstant * priorQ *
 		math.Sqrt(math.Log(float64(parentVisits)+1) /
-			(float64(n.Visits)+1))
+			(float64(effectiveVisits)+1))
 
 	return q + exploration
 }
@@ -73,7 +75,7 @@ func (n *Node) choose() *Node {
 	bestScore := -1.0
 
 	for _, child := range n.Children {
-		score := child.urgency(n.Visits)
+		score := child.urgency(n.Visits + VirtualLossVisits*n.InFlight)
 
 		if score > bestScore {
 			bestScore = score

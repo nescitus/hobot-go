@@ -81,133 +81,40 @@ func searchWithDeadline(p Position, simulations int, seed int64, report, earlySt
 		return root.choose().Move, root
 	}
 
-	for i := 0; timed || i < simulations; i++ {
-		if timed && !time.Now().Before(deadline) {
-			break
-		}
-		work := p
-		path := make([]*Node, 1, 64)
-		path[0] = root
-
-		// Record the chronological tree and playout moves, including passes.
-		// moves[k] is the move selected from path[k] (if it is a tree move).
-		moves := make([]amafMove, 0, 3*p.Size*p.Size)
-
-		passCount := 0
-		if work.Last == Pass && work.Moves > 0 {
-			passCount = 1
-			if work.Moves > 1 && work.Last2 == Pass {
-				passCount = 2
-			}
-		}
-
-		// Selection and expansion.
-		for len(path) < 3*p.Size*p.Size && passCount < 2 {
-			current := path[len(path)-1]
-			if current.Children == nil {
-				if current.Visits >= ExpandVisits {
-					current.expand(&work, rng)
-				} else {
-					break
-				}
-			}
-			if len(current.Children) == 0 {
+	if SearchThreads > 1 {
+		parallelSearch(root, &p, rng, simulations, report, earlyStop,
+			deadline, progress, &criticality, SearchThreads)
+	} else {
+		for i := 0; timed || i < simulations; i++ {
+			if timed && !time.Now().Before(deadline) {
 				break
 			}
+			work := p
+			path, moves, passCount := descend(root, &work, rng,
+				make([]*Node, 0, 64),
+				make([]amafMove, 0, 3*p.Size*p.Size))
 
-			ch := current.choose()
-			mover := work.ToPlay
-			if !work.Play(ch.Move) {
-				panic("tree contains illegal move")
+			// Simulation. Playout appends to the same chronological move list.
+			score := playoutWithStats(&work, rng, &moves, statistics, passCount)
+			statistics.Simulations++
+
+			backupSimulation(path, moves, score, p.ToPlay)
+			// Refresh the final root priors only after backing up this simulation.
+			criticality.update(root)
+			if report && (i+1)%SearchReport == 0 {
+				reportSearch(root, i+1)
+				if progress != nil {
+					progress(root, &p)
+				}
 			}
-			moves = append(moves, amafMove{Point: ch.Move, Side: mover})
-			if ch.Move == Pass {
-				passCount++
-			} else {
-				passCount = 0
-			}
-			path = append(path, ch)
-			if ch.Visits == 0 {
+			completed := i + 1
+			if earlyStop && completed >= simulations/2 && completed%EarlySearchInterval == 0 && completed < simulations && root.visitLeadDecisive(simulations-completed) {
+				statistics.EarlyStopped = true
+				if report {
+					fmt.Fprintf(os.Stderr, "info early stop %d/%d simulations\n", completed, simulations)
+				}
 				break
 			}
-		}
-
-		// Simulation. Playout appends to the same chronological move list.
-		score := playoutWithStats(&work, rng, &moves, statistics, passCount)
-		statistics.Simulations++
-
-		// first[point] stores the color of the earliest move at that point
-		// in the current suffix. Empty means the point has not been played.
-		// Traverse backward so earlier moves overwrite later occurrences.
-		var first [BoardSize]uint8
-		treeMoves := len(path) - 1
-		for j := len(moves) - 1; j >= treeMoves; j-- {
-			move := moves[j]
-			if move.Point != Pass {
-				first[move.Point] = move.Side
-			}
-		}
-
-		for k := len(path) - 1; k >= 0; k-- {
-			if k < treeMoves {
-				move := moves[k]
-				if move.Point != Pass {
-					first[move.Point] = move.Side
-				}
-			}
-
-			nd := path[k]
-			nd.Visits++
-			previousMover := Other(p.ToPlay)
-			if k%2 == 1 {
-				previousMover = p.ToPlay
-			}
-			success := (score > 0 && previousMover == Black) ||
-				(score < 0 && previousMover == White)
-			if success {
-				nd.Wins++
-			} else if score == 0 {
-				nd.Wins += 0.5
-			}
-
-			if nd.Children != nil {
-				side := p.ToPlay
-				if k%2 == 1 {
-					side = Other(side)
-				}
-				good := (score > 0 && side == Black) ||
-					(score < 0 && side == White)
-				for _, ch := range nd.Children {
-					if ch.Move == Pass {
-						continue
-					}
-					if first[ch.Move] != side {
-						continue
-					}
-					ch.AmafVisits++
-					if good {
-						ch.AmafWins++
-					} else if score == 0 {
-						ch.AmafWins += 0.5
-					}
-				}
-			}
-		}
-		// Refresh the final root priors only after backing up this simulation.
-		criticality.update(root)
-		if report && (i+1)%SearchReport == 0 {
-			reportSearch(root, i+1)
-			if progress != nil {
-				progress(root, &p)
-			}
-		}
-		completed := i + 1
-		if earlyStop && completed >= simulations/2 && completed%EarlySearchInterval == 0 && completed < simulations && root.visitLeadDecisive(simulations-completed) {
-			statistics.EarlyStopped = true
-			if report {
-				fmt.Fprintf(os.Stderr, "info early stop %d/%d simulations\n", completed, simulations)
-			}
-			break
 		}
 	}
 	// Publish the final map if the search ended between report intervals.
@@ -241,3 +148,111 @@ func searchWithDeadline(p Position, simulations int, seed int64, report, earlySt
 // Sets default random seed (useful for reproducible tests)
 func DefaultSeed() int64 { return time.Now().UnixNano() }
 
+// descend owns all tree selection and expansion. Only the search coordinator
+// calls it. The scratch position is advanced to the chosen leaf.
+func descend(root *Node, work *Position, rng *rand.Rand,
+	path []*Node, moves []amafMove) ([]*Node, []amafMove, int) {
+	path = append(path, root)
+	passCount := 0
+	if work.Last == Pass && work.Moves > 0 {
+		passCount = 1
+		if work.Moves > 1 && work.Last2 == Pass {
+			passCount = 2
+		}
+	}
+
+	// Selection and expansion.
+	for len(path) < 3*work.Size*work.Size && passCount < 2 {
+		current := path[len(path)-1]
+		if current.Children == nil {
+			if current.Visits >= ExpandVisits {
+				current.expand(work, rng)
+			} else {
+				break
+			}
+		}
+		if len(current.Children) == 0 {
+			break
+		}
+
+		ch := current.choose()
+		mover := work.ToPlay
+		if !work.Play(ch.Move) {
+			panic("tree contains illegal move")
+		}
+		moves = append(moves, amafMove{Point: ch.Move, Side: mover})
+		if ch.Move == Pass {
+			passCount++
+		} else {
+			passCount = 0
+		}
+		path = append(path, ch)
+		if ch.Visits == 0 {
+			break
+		}
+	}
+
+	return path, moves, passCount
+}
+
+// backupSimulation uses completed rollout results only, including AMAF.
+// Both the serial and parallel search use the same backpropagation.
+func backupSimulation(path []*Node, moves []amafMove, score float64, rootSide uint8) {
+	// first[point] stores the color of the earliest move at that point
+	// in the current suffix. Empty means the point has not been played.
+	// Traverse backward so earlier moves overwrite later occurrences.
+	var first [BoardSize]uint8
+	treeMoves := len(path) - 1
+	for j := len(moves) - 1; j >= treeMoves; j-- {
+		move := moves[j]
+		if move.Point != Pass {
+			first[move.Point] = move.Side
+		}
+	}
+
+	for k := len(path) - 1; k >= 0; k-- {
+		if k < treeMoves {
+			move := moves[k]
+			if move.Point != Pass {
+				first[move.Point] = move.Side
+			}
+		}
+
+		nd := path[k]
+		nd.Visits++
+		previousMover := Other(rootSide)
+		if k%2 == 1 {
+			previousMover = rootSide
+		}
+		success := (score > 0 && previousMover == Black) ||
+			(score < 0 && previousMover == White)
+		if success {
+			nd.Wins++
+		} else if score == 0 {
+			nd.Wins += 0.5
+		}
+
+		if nd.Children != nil {
+			side := rootSide
+			if k%2 == 1 {
+				side = Other(side)
+			}
+			good := (score > 0 && side == Black) ||
+				(score < 0 && side == White)
+			for _, ch := range nd.Children {
+				if ch.Move == Pass {
+					continue
+				}
+				if first[ch.Move] != side {
+					continue
+				}
+				ch.AmafVisits++
+				if good {
+					ch.AmafWins++
+				} else if score == 0 {
+					ch.AmafWins += 0.5
+				}
+			}
+		}
+	}
+}

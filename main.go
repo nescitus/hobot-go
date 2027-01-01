@@ -32,7 +32,7 @@ type Engine struct {
 func NewEngine() *Engine {
 	e := &Engine{
 		Pos:     NewPosition(19),
-		Sims:    5000,
+		Sims:    12000,
 		BookRNG: rand.New(rand.NewSource(search.DefaultSeed())),
 	}
 	book, err := LoadFusekiBook("fuseki.txt", 19)

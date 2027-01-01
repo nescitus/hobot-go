@@ -18,6 +18,7 @@ const (
 	ProbCapture                  = 0.90
 	ProbAtari                    = 0.50
 	ProbThreeLibThreat           = 0.125
+	ProbPat29                     = 0.75
 	ProbPat3                     = 0.95
 	ProbNakade                   = 0.50
 	ProbSuggestedSelfAtariReject = 0.90
@@ -248,6 +249,41 @@ func generateThreeLibThreat(p, work *Position, local []int, accept func(int, *Po
 	return Pass
 }
 
+// generatePat29 considers urgent local patterns in shuffled order.
+func generatePat29(
+	p *Position,
+	local []int,
+	rng *rand.Rand,
+	accept func(int) bool,
+) int {
+	var candidates [36]int
+	nc := 0
+
+	for _, pt := range local {
+		if p.Color[pt] == Empty &&
+			pt != p.Ko &&
+			p.Pat29(pt) &&
+			p.IsLegal(pt) {
+
+			candidates[nc] = pt
+			nc++
+		}
+	}
+
+	rng.Shuffle(nc, func(i, j int) {
+		candidates[i], candidates[j] =
+			candidates[j], candidates[i]
+	})
+
+	for i := 0; i < nc; i++ {
+		if accept(candidates[i]) {
+			return candidates[i]
+		}
+	}
+
+	return Pass
+}
+
 // generatePat3 considers every local matching pattern in shuffled order.
 func generatePat3(p *Position, local []int, rng *rand.Rand, accept func(int) bool) int {
 	var candidates [36]int
@@ -377,6 +413,12 @@ func genPlayoutMove(p, work *Position, rng *rand.Rand) int {
 			return move
 		}
 	}
+
+	if ProbPat29 > 0 && rng.Float64() < ProbPat29 {
+	if move := generatePat29(p, local, rng, acceptSuggested); move != Pass {
+		return move
+	}
+}
 
 	if rng.Float64() < ProbPat3 {
 		if move := generatePat3(p, local, rng, acceptSuggested); move != Pass {

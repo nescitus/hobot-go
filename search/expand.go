@@ -66,6 +66,10 @@ func (n *Node) expand(p *Position, rng *rand.Rand) {
 		byMove[pt] = ch
 		n.Children = append(n.Children, ch)
 
+		if p.Pat29(pt) {
+			ch.addPrior(PriorPat29, PriorPat29*0.90)
+		}
+
 		if p.Pat3(pt) {
 			ch.addPrior(PriorPat3, PriorPat3*0.75)
 		}

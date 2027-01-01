@@ -26,6 +26,7 @@ var (
 	PriorLadder      = 50.0 // replaces ordinary self-atari penalty on ladder thresats
 	PriorBadSingleSelfAtari = 25.0
 	PriorSelfAtariMakesAlive = 100.0 // negative prior
+	PriorPat29       = 15.0
 	PriorPat3        = 10.0
 	PriorAtari       = 2.0
 	PriorDoubleAtari = 6.0 // should be bigger than 2*priorAtari
@@ -35,7 +36,7 @@ var (
 	PriorEdgeThreat  = 4.0 // reducing a group to two liberties located at the edge
 	PriorFailedLadderAttack = 15.0
 	PriorKillingSacrifice = 100.0
-	PriorLargePattern     = 200.0 // multiplier for large pattern priors
+	PriorLargePattern     = 250.0 // multiplier for large pattern priors
 	UrgentPatternScore    = 0.200 // raw score of a cfg-local pattern that surpresses non-local pattern scores...
 	TenukiPatternScore    = 0.199 // ...unless they reach this value
 )
